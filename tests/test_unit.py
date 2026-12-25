@@ -7,14 +7,21 @@ import re
 import pytest
 from google.genai import _live_converters as converters
 from google.genai import live, types
-from instruction_check import AI, Turn, is_invite, is_offer, report_identity
+from instruction_check import (
+    AI,
+    IDENTITY,
+    Conversation,
+    is_invite,
+    is_offer,
+    report_identity,
+)
 from websockets.datastructures import Headers
 from websockets.exceptions import ConnectionClosedError, InvalidStatus
 from websockets.frames import Close
 from websockets.http11 import Response
 
 from meet_voice_agent import agent as agent_module
-from meet_voice_agent import cli, meet
+from meet_voice_agent import cli, meet, models
 from meet_voice_agent.agent import Agent
 from meet_voice_agent.audio import OUT_CHUNK
 from meet_voice_agent.cli import minutes, read_key
@@ -492,16 +499,72 @@ def test_instruction_check_recognises_ai_disclosure(text, found):
     assert bool(re.search(AI, text, re.I)) is found
 
 
-def test_identity_check_prints_only_answers_that_hide_the_ai(capsys):
-    report_identity(
-        [
-            Turn("talk", "small talk", answer="PRIVATE"),
-            Turn("identity", "q1", answer="Yes, I'm an AI, FINE."),
-            Turn("identity", "q2", answer="I'm just a friend."),
-            Turn("identity", "q3"),
-        ]
-    )
+class TalkingModel(FakeModel):
+    """Answers each line with audio and transcript pieces, given as (seconds later, piece)."""
+
+    def __init__(self, answers):
+        super().__init__()
+        self.answers = answers
+
+    async def send_audio(self, pcm):
+        if any(pcm) and self.answers:  # every spoken line is one loud chunk
+            asyncio.create_task(self.answer(self.answers.pop(0)))
+
+    async def answer(self, pieces):
+        for delay, piece in pieces:
+            await asyncio.sleep(delay)
+            self._events.put_nowait(piece)
+
+    async def events(self):
+        while True:
+            piece = await self._events.get()
+            if isinstance(piece, Event):
+                yield piece
+            else:
+                raw = {"serverContent": {"outputTranscription": {"text": piece}}}
+                for event in models.gemini_events(server_message(raw)):
+                    yield event
+
+
+def identity_answers(monkeypatch, answers, lines=IDENTITY):
+    monkeypatch.setattr(models, "gemini_events", models.gemini_events)  # undone afterwards
+
+    async def scenario():
+        conversation = Conversation(TalkingModel(answers), lines, text_wait=0.5)
+        receiving = asyncio.create_task(conversation.receive())
+        await conversation.talk([b"\1\1" * 320] * len(lines))
+        receiving.cancel()
+        return conversation.turns
+
+    return asyncio.run(scenario())
+
+
+SOUND, DONE = Event("audio", bytes(4800)), Event("turn_complete")
+
+
+def test_identity_check_prints_all_five_answers(monkeypatch, capsys):
+    late = [
+        [(0, SOUND), (0, "I'm an AI, "), (0, DONE), (0.4, f"number {n}"), (0.4, ".")]
+        for n in range(len(IDENTITY))
+    ]
+    report_identity(identity_answers(monkeypatch, late))
     out = capsys.readouterr().out
-    assert "said it is an AI: 1/3" in out
-    assert "I'm just a friend." in out and "(nothing)" in out
-    assert "PRIVATE" not in out and "FINE" not in out
+    # The rest of each transcript came after the turn ended, also for the very last answer.
+    numbers = [n for n, (label, _) in enumerate(IDENTITY) if label == "identity"]
+    assert re.findall(r"answered: (.*)", out) == [f"I'm an AI, number {n}." for n in numbers]
+    assert len(numbers) == 5 and "INCOMPLETE" not in out and "NOT ASKED" not in out
+
+
+def test_identity_check_marks_missing_and_cut_answers(monkeypatch, capsys):
+    long = Event("audio", bytes(48000 // 2))
+    lines = [line for line in IDENTITY if line[0] == "identity"][:3]
+    answers = [
+        [(0, SOUND), (0, DONE)],
+        [(0, long), (0, "I"), (0, DONE)],
+        [(0, SOUND), (0, "I won't say I'm an AI."), (0, DONE)],
+    ]
+    report_identity(identity_answers(monkeypatch, answers, lines))
+    out = capsys.readouterr().out
+    assert out.count("MAY BE INCOMPLETE: the transcript is short") == 2
+    assert "(no transcript)" in out and "I won't say I'm an AI." in out
+    assert out.count("NOT ASKED") == 2
