@@ -1,0 +1,76 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Fake meeting (test)</title>
+<p id="state">This is a fake meeting used by the tests. It closes by itself.</p>
+<main></main>
+<script>
+// Imitates only the flow of the Meet screens. It does not claim to look like the real ones.
+// Paths under /ko/ use the Korean wording that the bot also has to recognise.
+const korean = location.pathname.startsWith("/ko/");
+const page = location.pathname.replace("/ko/", "/");
+const words = korean
+  ? { people: "참여자", leave: "통화에서 나가기", ask: "참여 요청", name: "이름",
+      micOn: "마이크 켜기", cameraOff: "카메라 끄기", refused: "이 화상 통화에 참여할 수 없습니다." }
+  : { people: "People", leave: "Leave call", ask: "Ask to join", name: "Your name",
+      micOn: "Turn on microphone", cameraOff: "Turn off camera", refused: "You can’t join this video call" };
+const button = (label) => `<button aria-label="${label}">${label}</button>`;
+const main = document.querySelector("main");
+const report = (what) => fetch("/event/" + encodeURIComponent(what), { method: "POST", keepalive: true });
+const enter = async () => {
+  await navigator.mediaDevices.getUserMedia({ audio: true });
+  main.innerHTML = button(words.people) + button(words.leave);
+  main.lastChild.onclick = () => { report("left"); main.innerHTML = "You left the meeting"; };
+  report("entered");
+};
+if (page.startsWith("/refused")) {
+  main.innerHTML = `<h1>${words.refused}</h1>`;
+} else if (page.startsWith("/manual")) {
+  // As if a person had joined: play speech once, measure 880Hz at the microphone, then leave.
+  (async () => {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+    });
+    report("entered:" + navigator.webdriver);
+    const context = new AudioContext();
+    const analyser = context.createAnalyser();
+    context.createMediaStreamSource(stream).connect(analyser);
+    const bins = new Uint8Array(analyser.frequencyBinCount);
+    const bin = Math.round((880 * analyser.fftSize) / context.sampleRate);
+    let before = 0, after = 0, playing = false;
+    setInterval(() => {
+      analyser.getByteFrequencyData(bins);
+      if (playing) after = Math.max(after, bins[bin]);
+      else before = Math.max(before, bins[bin]);
+    }, 20);
+    setTimeout(async () => {
+      const source = context.createBufferSource();
+      const data = await (await fetch("/zeroth_105_003_0668.wav")).arrayBuffer();
+      source.buffer = await context.decodeAudioData(data);
+      source.connect(context.destination);
+      source.start();
+      playing = true;
+    }, 3000);
+    setTimeout(() => {
+      report(`mic:${before}:${after}`);
+      stream.getTracks().forEach((track) => track.stop());
+    }, 14000);
+  })();
+} else if (page.startsWith("/blocked")) {
+  setTimeout(async () => {  // a person joins in the window, then is removed from the meeting
+    await enter();
+    setTimeout(() => (main.innerHTML = "You were removed"), 2000);
+  }, 22000);
+} else {
+  main.innerHTML = `<input type="text" aria-label="${words.name}">` +
+    button(words.micOn) + button(words.cameraOff) + button(words.ask);
+  const [name, mic, camera, ask] = main.children;
+  const pressed = [];
+  mic.onclick = () => pressed.push("mic on");
+  camera.onclick = () => pressed.push("camera off");
+  ask.onclick = () => {
+    report(`asked:${name.value}:${pressed.join(", ")}`);
+    main.innerHTML = button(words.leave) + " Waiting to be let in";
+    setTimeout(enter, 2000);
+  };
+}
+</script>

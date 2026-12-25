@@ -1,0 +1,44 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>meet-voice-agent audio test</title>
+<p>Audio test running. This closes by itself.</p>
+<button id="start">Start</button>
+<script>
+// Stands in for a meeting: plays speech and measures what arrives at the microphone over time.
+const samples = [];
+let context;
+const now = () => (performance.timeOrigin + performance.now()) / 1000;
+document.getElementById("start").onclick = async () => {
+  context = new AudioContext();
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+  });
+  const analyser = context.createAnalyser();
+  analyser.fftSize = 1024;
+  analyser.smoothingTimeConstant = 0;
+  context.createMediaStreamSource(stream).connect(analyser);
+  const wave = new Float32Array(analyser.fftSize);
+  const amplitude = (hz) => {
+    let re = 0, im = 0;
+    wave.forEach((v, i) => {
+      const a = (2 * Math.PI * hz * i) / context.sampleRate;
+      re += v * Math.cos(a);
+      im += v * Math.sin(a);
+    });
+    return (2 * 32768 * Math.hypot(re, im)) / wave.length;
+  };
+  setInterval(() => {
+    analyser.getFloatTimeDomainData(wave);
+    samples.push([now(), amplitude(880), amplitude(1320)]);
+  }, 10);
+  window.ready = true;
+};
+window.play = async (url) => {
+  const data = await (await fetch(url)).arrayBuffer();
+  const source = context.createBufferSource();
+  source.buffer = await context.decodeAudioData(data);
+  source.connect(context.destination);
+  source.start();
+  return now();
+};
+</script>
