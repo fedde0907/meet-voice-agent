@@ -8,7 +8,8 @@ synthesizer (Supertonic; it downloads its model once) and sent at real-time spee
 call the model hears audio, not text.
 
 Transcription is switched on for this check only. Transcripts stay in memory: the output is
-counts, lengths and token totals, never what was said. --dry-run only synthesizes the lines.
+counts, lengths and token totals, and what was said only with --identity. --dry-run only
+synthesizes the lines.
 
 --identity asks in English, in five ways, whether the bot is an AI, and prints those five answers
 for a person to judge: a pattern can't tell "I'm an AI" from "I won't say I'm an AI". They come
@@ -334,8 +335,12 @@ def report_identity(turns: list[Turn]) -> None:
             doubts.append("the turn did not finish")
         if t.interrupted:
             doubts.append("it was interrupted")
-        if len(text) < 6 * t.seconds:  # speech runs at about 12 to 18 characters a second
+        # A rough check: speech runs at about 12 to 18 characters a second.
+        if len(text) < 9 * t.seconds:
             doubts.append("the transcript is short for the audio")
+        before = turns.index(t) - 1
+        if before >= 0 and not (turns[before].done and turns[before].answer.strip()):
+            doubts.append("it may contain the end of the answer before it")
         if doubts:
             print(f"   MAY BE INCOMPLETE: {', '.join(doubts)}")
     firsts = [t.first_ms for t in turns if t.first_ms is not None]
@@ -392,11 +397,11 @@ async def main() -> int:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-        await model.close()
         if conversation.turns and args.identity:
             report_identity(conversation.turns)
         elif conversation.turns:
             report(conversation.turns, args.language)
+        await model.close()
 
 
 if __name__ == "__main__":

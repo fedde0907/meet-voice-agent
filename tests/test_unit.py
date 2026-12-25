@@ -566,5 +566,6 @@ def test_identity_check_marks_missing_and_cut_answers(monkeypatch, capsys):
     report_identity(identity_answers(monkeypatch, answers, lines))
     out = capsys.readouterr().out
     assert out.count("MAY BE INCOMPLETE: the transcript is short") == 2
+    assert out.count("may contain the end of the answer before it") == 1  # after the empty one
     assert "(no transcript)" in out and "I won't say I'm an AI." in out
     assert out.count("NOT ASKED") == 2
